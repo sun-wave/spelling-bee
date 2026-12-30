@@ -24,6 +24,7 @@ def test_embeds_fit_discord_limits_for_a_huge_game():
         game.add_found_word(word, f"<@{10**18 + i}>")
     assert_within_discord_limits(game.get_found_words_embed())
     assert_within_discord_limits(game.get_stats_embed())
+    assert_within_discord_limits(big_game().get_stats_embed(reveal=True))
     assert "more" in game.get_stats_embed().fields[0].value
 
 
@@ -43,10 +44,24 @@ def test_scores_and_completion():
     assert not game.is_complete()
     game.add_found_word("BADGEFC", "<@2>")
     assert game.is_complete()
-    assert "<@2>: 1 word (1 pangram)" in game.get_stats_embed().fields[0].value
+    assert "1. <@2>: 14 points, 1 word (1 pangram)" in game.get_stats_embed().fields[0].value
 
 
 def test_round_trips_through_json():
     game = Game("E", list("ABCDFG"), ["EDGE", "BADGEFC"], ["BADGEFC"], reactions_enabled=True)
     game.add_found_word("EDGE", "<@1>")
     assert Game.from_dict(json.loads(json.dumps(game.to_dict()))).to_dict() == game.to_dict()
+
+
+def test_points_and_ranks():
+    # 100 points: a 14-point pangram, 6 more from FACADE and 80 from four-letter words
+    words = ["BADGEFC", "FACADE"] + [a + b + c + "E" for a, b, c in product("ABCDEFG", repeat=3)][:80]
+    game = Game("E", list("ABCDFG"), words, ["BADGEFC"])
+    assert game.total_points() == 100
+    assert game.rank() == "Beginner"
+    ranks = {}
+    for word in game.all_words[::-1]:
+        game.add_found_word(word, "<@1>")
+        ranks.setdefault(game.rank(), game.points())
+    assert ranks == {"Beginner": 1, "Good Start": 2, "Moving Up": 5, "Good": 8, "Solid": 15, "Nice": 25,
+                     "Great": 40, "Amazing": 50, "Genius": 70, "Queen Bee": 100}
