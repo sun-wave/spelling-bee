@@ -47,6 +47,9 @@ channel_locks = defaultdict(asyncio.Lock)
 # Held while dailies are posted, so that two checks can't post the same one
 daily_lock = asyncio.Lock()
 
+# Today's downloaded puzzle by date, so that retrying a failed post doesn't download it again
+daily_puzzle = {}
+
 def now():
     return datetime.now(PUZZLE_TIMEZONE)
 
@@ -105,24 +108,27 @@ async def on_command_error(ctx, error):
     except discord.HTTPException:
         logging.warning(f"Could not report an error in Channel {ctx.channel.id}")
 
-async def send_embeds(target, *embeds, pictures=(), content=None):
+async def send_embeds(target, *posts, content=None):
     """Send embeds to a channel or context with their pictures, if the bot may attach files.
 
-    pictures are (embed, file name, bytes or path, "image" or "thumbnail").
+    posts are (embed, picture), and pictures (file name, bytes or path, "image" or "thumbnail").
     """
     channel = getattr(target, "channel", target)
     files = []
     if channel.permissions_for(channel.guild.me).attach_files:
-        for embed, name, source, place in pictures:
-            files.append(discord.File(BytesIO(source) if isinstance(source, bytes) else source, filename=name))
-            getattr(embed, f"set_{place}")(url=f"attachment://{name}")
-    await target.send(content=content, embeds=embeds, files=files)
+        for embed, picture in posts:
+            if picture:
+                name, source, place = picture
+                file = discord.File(BytesIO(source) if isinstance(source, bytes) else source, filename=name)
+                files.append(file)
+                getattr(embed, f"set_{place}")(url=file.uri)
+    await target.send(content=content, embeds=[embed for embed, _ in posts], files=files)
 
-async def start_embed(game):
+async def start_post(game):
     """The embed that opens a game, and its picture."""
     embed = game.get_game_start_embed(get_sb_number(datetime.fromisoformat(game.puzzle_date)))
-    image = await asyncio.to_thread(draw_board, game.center, game.outer)
-    return embed, (embed, "puzzle.jpg", image, "image")
+    image = await asyncio.to_thread(draw_board, game.center, "".join(game.outer))
+    return embed, ("puzzle.jpg", image, "image")
 
 async def activate_game(game, channel_id, server_id):
     """Make this the channel's game. Call with the channel's lock held."""
@@ -134,21 +140,30 @@ async def activate_game(game, channel_id, server_id):
 
 def played_elsewhere(channel_id, session):
     """Whether another channel of the server is still playing the same puzzle."""
-    return any(
+    return session["game"].puzzle_date is not None and any(
         other_id != channel_id and other["server_id"] == session["server_id"]
         and other["game"].puzzle_date == session["game"].puzzle_date
         for other_id, other in active_games.items()
     )
 
-async def mark_revealed(session):
-    if session["game"].puzzle_date:
-        await database.mark_revealed(session["server_id"], session["game"].puzzle_date)
+async def save_session(channel_id, session):
+    await database.save_game_session(session["session_id"], channel_id, session["server_id"], session["game"].to_dict())
 
-async def make_leaderboard(server_id, period, last_day, viewer_id=None):
+async def end_game(channel_id, session, reveal):
+    """Close the channel's game. Call with the channel's lock held.
+
+    reveal says that its answers are now known, so the puzzle stops earning points.
+    """
+    if reveal and session["game"].puzzle_date:
+        await database.mark_revealed(session["server_id"], session["game"].puzzle_date)
+    active_games.pop(channel_id, None)
+    await database.clear_game_sessions(channel_id, session["server_id"])
+
+async def leaderboard_post(server_id, period, last_day, viewer_id=None):
     """The leaderboard's embed and its picture."""
     rows = await database.load_totals(server_id, period_start(period, last_day))
     embed = leaderboard_embed(rows, await database.load_play_days(server_id), period, last_day, viewer_id)
-    return embed, (embed, "trophy.png", TROPHY, "thumbnail")
+    return embed, ("trophy.png", TROPHY, "thumbnail")
 
 @tasks.loop(minutes=DAILY_CHECK_MINUTES)
 async def daily_loop():
@@ -168,14 +183,17 @@ async def post_dailies():
     today = now().date()
     async with daily_lock:
         due = await database.load_dailies_due(today.isoformat())
-        data = await fetch_sb_data(today) if due else None
-        if not data:  # Not published yet: the next check tries again
-            return
+        if due and today not in daily_puzzle:
+            data = await fetch_sb_data(today)
+            if not data:  # Not published yet: the next check tries again
+                return
+            daily_puzzle.clear()
+            daily_puzzle[today] = data
         for daily in due:
             server_id = daily["server_id"]
             channel_id = channel_configs.get(server_id) or daily["channel_id"]
             try:
-                await post_daily(server_id, channel_id, data, today)
+                await post_daily(server_id, channel_id, daily_puzzle[today], today)
             except discord.HTTPException as e:
                 logging.warning(f"Server {server_id}, Channel {channel_id}: could not post the daily puzzle: {e}")
             except Exception:
@@ -194,23 +212,23 @@ async def post_daily(server_id, channel_id, data, today):
         if old and old["game"].puzzle_date == puzzle_date:
             # Someone already started it by hand
             old["game"].daily = True
-            await database.save_game_session(old["session_id"], channel_id, server_id, old["game"].to_dict())
+            await save_session(channel_id, old)
         elif not await database.is_revealed(server_id, puzzle_date):
             game = Game(data["center"], data["outer"], data["words"], data["pangrams"], puzzle_date=puzzle_date, daily=True)
-            embeds, pictures = [], []
+            posts = []
             show_missed = old and not played_elsewhere(channel_id, old)
             if old:
                 game.reactions_enabled = old["game"].reactions_enabled
                 day = old["game"].puzzle_date
-                embeds.append(old["game"].get_stats_embed(title=f"Results for {day}" if day else "Final Results", reveal=show_missed))
+                title = f"Results for {day}" if day else "Final Results"
+                posts.append((old["game"].get_stats_embed(title=title, reveal=show_missed), None))
             if today.weekday() == 0:
-                embed, picture = await make_leaderboard(server_id, "week", today - timedelta(days=1))
-                embeds.append(embed)
-                pictures.append(picture)
-            embed, picture = await start_embed(game)
-            await send_embeds(channel, *embeds, embed, pictures=[*pictures, picture])
-            if show_missed:
-                await mark_revealed(old)
+                posts.append(await leaderboard_post(server_id, "week", today - timedelta(days=1)))
+            posts.append(await start_post(game))
+            # Sent first, so that a failed post leaves the old game running
+            await send_embeds(channel, *posts)
+            if old:
+                await end_game(channel_id, old, reveal=show_missed)
             await activate_game(game, channel_id, server_id)
         await database.mark_daily_posted(server_id, puzzle_date)
 
@@ -257,56 +275,19 @@ async def sbhelp(ctx):
         description="Here's how you can play the Spelling Bee game:",
         color=0xF7DA21
     )
-    help_embed.add_field(
-        name="`;sb <date>`",
-        value="Start a new Spelling Bee game. Date is optional (YYYY-MM-DD).",
-        inline=False
-    )
-    help_embed.add_field(
-        name="`;sbend`",
-        value="End the current game and display final scores.",
-        inline=False
-    )
-    help_embed.add_field(
-        name="`;sbhint`",
-        value="Get hints for the current active game.",
-        inline=False
-    )
-    help_embed.add_field(
-        name="`;ans`",
-        value="Show found words grouped by their first two letters.",
-        inline=False
-    )
-    help_embed.add_field(
-        name="`;sbscore`",
-        value="Show the current game's rank and scores.",
-        inline=False
-    )
-    help_embed.add_field(
-        name="`;sblb <week|month|all>`",
-        value="Show the server's leaderboard. Defaults to the last 7 days.",
-        inline=False
-    )
-    help_embed.add_field(
-        name="`;sbstats <@player>`",
-        value="Show your points, streaks and more, or another player's.",
-        inline=False
-    )
-    help_embed.add_field(
-        name="`;sbreact`",
-        value="Toggle ✅/🔁 reactions for guesses.",
-        inline=False
-    )
-    help_embed.add_field(
-        name="`;sbdaily on|off` (Admin Only)",
-        value="Post every day's puzzle automatically in this channel.",
-        inline=False
-    )
-    help_embed.add_field(
-        name="`;sbc` (Admin Only)",
-        value="Set the current channel as the dedicated Spelling Bee channel.",
-        inline=False
-    )
+    for name, value in (
+        ("`;sb <date>`", "Start a new Spelling Bee game. Date is optional (YYYY-MM-DD)."),
+        ("`;sbend`", "End the current game and display final scores."),
+        ("`;sbhint`", "Get hints for the current active game."),
+        ("`;ans`", "Show found words grouped by their first two letters."),
+        ("`;sbscore`", "Show the current game's rank and scores."),
+        ("`;sblb <week|month|all>`", "Show the server's leaderboard. Defaults to the last 7 days."),
+        ("`;sbstats <@player>`", "Show your points, streaks and more, or another player's."),
+        ("`;sbreact`", "Toggle ✅/🔁 reactions for guesses."),
+        ("`;sbdaily on|off` (Admin Only)", "Post every day's puzzle automatically in this channel."),
+        ("`;sbc` (Admin Only)", "Set the current channel as the dedicated Spelling Bee channel."),
+    ):
+        help_embed.add_field(name=name, value=value, inline=False)
     help_embed.set_footer(text="Happy puzzling! Commands start with ';'")
     await ctx.send(embed=help_embed)
 
@@ -356,9 +337,8 @@ async def sb(ctx, *, date_str: str = None):
         revealed = await database.is_revealed(ctx.guild.id, game.puzzle_date)
         await activate_game(game, ctx.channel.id, ctx.guild.id)
 
-    embed, picture = await start_embed(game)
     note = "This server has already seen this puzzle's answers, so it won't count for the leaderboard." if revealed else None
-    await send_embeds(ctx, embed, pictures=[picture], content=note)
+    await send_embeds(ctx, await start_post(game), content=note)
 
 @bot.command()
 @commands.guild_only()
@@ -370,7 +350,7 @@ async def sbreact(ctx):
         if session:
             game = session["game"]
             game.reactions_enabled = not game.reactions_enabled
-            await database.save_game_session(session["session_id"], ctx.channel.id, ctx.guild.id, game.to_dict())
+            await save_session(ctx.channel.id, session)
     if session:
         await ctx.send(f"Word reactions are now **{'enabled' if game.reactions_enabled else 'disabled'}**.")
     else:
@@ -387,55 +367,46 @@ async def sbend(ctx):
             await ctx.send("Only members who can manage messages can end the daily puzzle. It ends when the next one is posted.")
             return
         if session:
-            del active_games[ctx.channel.id]
             # Ending it here mustn't spoil the puzzle for another channel
             show_missed = not played_elsewhere(ctx.channel.id, session)
-            if show_missed:
-                await mark_revealed(session)
-            await database.clear_game_sessions(ctx.channel.id, ctx.guild.id)
+            await end_game(ctx.channel.id, session, reveal=show_missed)
     if session:
         await ctx.send("Game ended manually.", embed=session["game"].get_stats_embed(title="Spelling Bee - Final Results", reveal=show_missed))
         logging.info(f"Server {ctx.guild.id}, Channel {ctx.channel.id}: Game ended (Session: {session['session_id']}).")
     else:
         await ctx.send("No active game to end.")
 
+async def send_from_game(ctx, make_embed):
+    if not await check_channel(ctx): return
+    if ctx.channel.id in active_games:
+        await ctx.send(embed=make_embed(active_games[ctx.channel.id]["game"]))
+    else:
+        await ctx.send("No active game in this channel.")
+
 @bot.command()
 @commands.guild_only()
 async def sbhint(ctx):
     """Get hints."""
-    if not await check_channel(ctx): return
-    if ctx.channel.id in active_games:
-        await ctx.send(embed=active_games[ctx.channel.id]["game"].get_hints_embed())
-    else:
-        await ctx.send("No active game in this channel.")
+    await send_from_game(ctx, lambda game: game.get_hints_embed())
 
 @bot.command(name="ans")
 @commands.guild_only()
 async def ans(ctx):
     """Show found words."""
-    if not await check_channel(ctx): return
-    if ctx.channel.id in active_games:
-        await ctx.send(embed=active_games[ctx.channel.id]["game"].get_found_words_embed())
-    else:
-        await ctx.send("No active game in this channel.")
+    await send_from_game(ctx, lambda game: game.get_found_words_embed())
 
 @bot.command()
 @commands.guild_only()
 async def sbscore(ctx):
     """Show the current game's scores."""
-    if not await check_channel(ctx): return
-    if ctx.channel.id in active_games:
-        await ctx.send(embed=active_games[ctx.channel.id]["game"].get_stats_embed(title="Scores So Far"))
-    else:
-        await ctx.send("No active game in this channel.")
+    await send_from_game(ctx, lambda game: game.get_stats_embed(title="Scores So Far"))
 
 @bot.command()
 @commands.guild_only()
 async def sblb(ctx, period: Literal["week", "month", "all"] = "week"):
     """Show the server's leaderboard."""
     if not await check_channel(ctx): return
-    embed, picture = await make_leaderboard(ctx.guild.id, period, now().date(), ctx.author.id)
-    await send_embeds(ctx, embed, pictures=[picture])
+    await send_embeds(ctx, await leaderboard_post(ctx.guild.id, period, now().date(), ctx.author.id))
 
 @bot.command()
 @commands.guild_only()
@@ -495,11 +466,9 @@ async def handle_guess(message, guess):
             if game.rank() != old_rank:
                 news.append(f"🐝 The hive reached {game.get_progress()}!")
             if game.is_complete():
-                await mark_revealed(session)
-                active_games.pop(channel_id)
-                await database.clear_game_sessions(channel_id, message.guild.id)
+                await end_game(channel_id, session, reveal=True)
             else:
-                await database.save_game_session(session["session_id"], channel_id, message.guild.id, game.to_dict())
+                await save_session(channel_id, session)
             reaction = "✅"
         elif guess in game.found_words:
             reaction = "🔁"
@@ -507,8 +476,7 @@ async def handle_guess(message, guess):
     if reaction == "✅" and game.is_complete():
         embed = game.get_stats_embed(title="Spelling Bee - Queen Bee Victory!")
         await send_embeds(
-            message.channel, embed, content="🐝 **QUEEN BEE!** 🐝 All words found!",
-            pictures=[(embed, "queen_bee.jpg", QUEEN_BEE, "image")]
+            message.channel, (embed, ("queen_bee.jpg", QUEEN_BEE, "image")), content="🐝 **QUEEN BEE!** 🐝 All words found!"
         )
         logging.info(f"Server {message.guild.id}, Channel {channel_id}: Queen Bee achieved.")
         return

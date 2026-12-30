@@ -29,6 +29,9 @@ def join_within(parts, separator, limit):
         text = separator.join(parts[:kept] + [f"…and {len(parts) - kept} more"])
     return text
 
+def plural(count, noun):
+    return f"{count:,} {noun}{'' if count == 1 else 's'}"
+
 class Game:
     def __init__(self, center, outer, words, pangrams, reactions_enabled=False, puzzle_date=None, daily=False):
         self.center = center.upper()
@@ -36,7 +39,6 @@ class Game:
         self.all_words = [w.upper() for w in words]
         self.pangrams = [p.upper() for p in pangrams]
         self.found_words = {} # word -> user_mention (e.g. <@id>)
-        self.all_letters = sorted([self.center] + self.outer)
         self.reactions_enabled = reactions_enabled
         self.puzzle_date = puzzle_date # YYYY-MM-DD; None in games saved before scores were kept
         self.daily = daily # Posted automatically
@@ -71,11 +73,9 @@ class Game:
         return [(round(share * total), name) for share, name in RANKS]
 
     def rank(self):
-        if self.is_complete():
-            return "Queen Bee"
         points = self.points()
         # Rounding gives neighboring ranks of a tiny puzzle the same threshold, so the last match wins
-        return [name for needed, name in self.rank_thresholds()[:-1] if points >= needed][-1]
+        return [name for needed, name in self.rank_thresholds() if points >= needed][-1]
 
     def get_progress(self):
         return f"**{self.rank()}** with {self.points()} of {self.total_points()} points"
@@ -89,7 +89,7 @@ class Game:
         embed.add_field(name="Center Letter", value=f"**{self.center}**", inline=True)
         embed.add_field(name="Outer Letters", value=" ".join(self.outer), inline=True)
         embed.add_field(name="Words to find", value=str(len(self.all_words)), inline=True)
-        genius = dict((name, needed) for needed, name in self.rank_thresholds())["Genius"]
+        genius = next(needed for needed, name in self.rank_thresholds() if name == "Genius")
         embed.add_field(name="Points for Genius", value=f"{genius} of {self.total_points()}", inline=True)
         embed.set_footer(text="Type words in the channel to guess!")
         return embed
@@ -109,11 +109,8 @@ class Game:
         leaderboard = []
         for i, (points, user_mention, words) in enumerate(players, 1):
             pangrams = sum(word in self.pangrams for word in words)
-            pangram_str = f" ({pangrams} pangram{'s' if pangrams != 1 else ''})" if pangrams else ""
-            leaderboard.append(
-                f"{i}. {user_mention}: {points} point{'s' if points != 1 else ''}, "
-                f"{len(words)} word{'s' if len(words) != 1 else ''}{pangram_str}"
-            )
+            pangram_str = f" ({plural(pangrams, 'pangram')})" if pangrams else ""
+            leaderboard.append(f"{i}. {user_mention}: {plural(points, 'point')}, {plural(len(words), 'word')}{pangram_str}")
 
         if leaderboard:
             embed.description = self.get_progress()

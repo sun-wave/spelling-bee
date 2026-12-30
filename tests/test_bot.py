@@ -22,7 +22,7 @@ MONDAY, TUESDAY, WEDNESDAY = "2026-12-28", "2026-12-29", "2026-12-30"
 @pytest.fixture(autouse=True)
 async def clean_state(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "DB_NAME", str(tmp_path / "test.db"))
-    for state in (main.active_games, main.channel_configs, main.channel_locks):
+    for state in (main.active_games, main.channel_configs, main.channel_locks, main.daily_puzzle):
         state.clear()
     await database.init_db()
 
@@ -99,12 +99,10 @@ async def start(date_str=None):
 
 async def test_full_game(fetch):
     await start()
-    first = make_message("edge")
-    await main.on_message(first)
+    first = await guess("edge")
     assert "reached" in first.channel.send.await_args.args[0]
 
-    last = make_message("badgefc")
-    await main.on_message(last)
+    last = await guess("badgefc")
     assert "QUEEN BEE" in last.channel.send.await_args.kwargs["content"]
     assert main.active_games == {}
     assert await database.load_all_active_sessions() == []
@@ -113,7 +111,7 @@ async def test_full_game(fetch):
 async def test_game_and_reaction_setting_survive_a_restart(fetch):
     await start()
     await main.sbreact.callback(make_ctx())
-    await main.on_message(make_message("edge"))
+    await guess("edge")
 
     main.active_games.clear()
     await main.restore_games()
@@ -126,8 +124,7 @@ async def test_reactions(fetch):
     await start()
     await main.sbreact.callback(make_ctx())
     for expected in ("✅", "🔁"):
-        message = make_message("edge")
-        await main.on_message(message)
+        message = await guess("edge")
         message.add_reaction.assert_awaited_once_with(expected)
 
 
@@ -168,7 +165,7 @@ async def test_bad_dates(fetch, date_str, reply):
 
 
 async def test_direct_messages_are_ignored():
-    await main.on_message(make_message("edge", guild=False))
+    await guess("edge", guild=False)
 
 
 async def test_guesses_outside_the_designated_channel_are_ignored(fetch):
@@ -177,7 +174,7 @@ async def test_guesses_outside_the_designated_channel_are_ignored(fetch):
     ctx.channel.mention = "<#99>"
     await main.sbc.callback(ctx)
     assert await database.load_channel_configs() == {GUILD: 99}
-    await main.on_message(make_message("edge"))
+    await guess("edge")
     assert main.active_games[CHANNEL]["game"].found_words == {}
 
 
@@ -307,6 +304,7 @@ async def test_a_failed_daily_keeps_the_old_game_and_is_retried(fetch, clock, da
     daily_channel.send.side_effect = None
     await main.post_dailies()
     assert main.active_games[CHANNEL]["game"].puzzle_date == WEDNESDAY
+    assert fetch.await_count == 2  # Once a day, not once a try
 
 
 async def test_one_servers_missing_channel_does_not_stop_the_others(fetch, clock, daily_channel):
@@ -364,7 +362,6 @@ async def test_only_message_managers_can_end_the_daily(fetch, clock, daily_chann
 
 
 async def test_leaderboard_and_stats_commands(fetch, clock):
-    clock(TUESDAY)
     await start()
     await guess("edge")
     clock(WEDNESDAY)

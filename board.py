@@ -1,4 +1,5 @@
 import json
+from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 
@@ -9,6 +10,8 @@ ASSETS = Path(__file__).parent / "assets"
 QUEEN_BEE = ASSETS / "queen_bee.jpg"
 TROPHY = ASSETS / "trophy.png"
 
+# Every server gets the same daily
+@lru_cache(maxsize=8)
 def draw_board(center, outer):
     """Place the puzzle's letters on the honeycomb and return it as a JPEG."""
     board = Image.open(ASSETS / "board.png").convert("RGB")

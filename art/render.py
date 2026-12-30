@@ -73,10 +73,10 @@ def new_scene(width, height, samples, transparent=False):
     return scene
 
 
-def sun(strength, direction, angle=0.35):
+def sun(strength, direction):
     bpy.ops.object.light_add(type="SUN")
     light = bpy.context.object
-    light.data.energy, light.data.angle = strength, angle
+    light.data.energy, light.data.angle = strength, 0.35
     light.rotation_euler = Vector(direction).to_track_quat("-Z", "Y").to_euler()
 
 
@@ -95,14 +95,14 @@ def board_camera(target, units):
     camera(Vector(target) + back * 12, target, ortho=units)
 
 
-def save(path, quality=90):
+def save(path):
     with tempfile.TemporaryDirectory() as folder:
         bpy.context.scene.render.filepath = f"{folder}/render.png"
         bpy.ops.render.render(write_still=True)
         image = Image.open(f"{folder}/render.png")
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.suffix == ".jpg":
-            image.convert("RGB").save(path, quality=quality, optimize=True)
+            image.convert("RGB").save(path, quality=90, optimize=True)
         else:
             image.save(path, optimize=True)
     print("saved", path)
@@ -115,7 +115,6 @@ def hexagon(x, y, mat, top=TILE_TOP, depth=0.8, radius=1.0, parent=None):
     bevel = obj.modifiers.new("Bevel", "BEVEL")
     bevel.width, bevel.segments = 0.12, 6
     bpy.ops.object.shade_smooth_by_angle(angle=math.radians(40))
-    return obj
 
 
 def tile_centers():
@@ -205,7 +204,7 @@ def lathe(profile, mat, parent=None, steps=96):
     return obj
 
 
-def bee(location=(0, 0, 0), scale=1.0, crown=False, turn=0):
+def bee(location, scale, crown=False, turn=0):
     """A chubby bee facing -Y."""
     bpy.ops.object.empty_add(location=location, rotation=(0, 0, turn))
     root = bpy.context.object
@@ -255,12 +254,11 @@ def bee(location=(0, 0, 0), scale=1.0, crown=False, turn=0):
             finish(gold, top)
             ellipsoid(gold, (x * 1.02, y * 1.02, 0.48), (0.055,) * 3, top)
             ellipsoid(red, (x * 1.06, y * 1.06, 0.08), (0.05,) * 3, top)
-    return root
 
 
-def honeycomb_wall(y, columns, rows, center=(0, 0)):
+def honeycomb_wall(y, columns, rows):
     """Tiles standing behind the subject, some raised."""
-    bpy.ops.object.empty_add(location=(center[0], y, center[1]), rotation=(math.radians(90), 0, 0))
+    bpy.ops.object.empty_add(location=(0, y, 0), rotation=(math.radians(90), 0, 0))
     root = bpy.context.object
     bpy.ops.mesh.primitive_plane_add(size=40, location=(0, 0, -0.3))
     finish(material("Grout", "B86A06", 0.6), root, smooth=False)

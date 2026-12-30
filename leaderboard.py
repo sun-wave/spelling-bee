@@ -2,6 +2,8 @@ from datetime import date, timedelta
 
 import discord
 
+from game_logic import plural
+
 PERIODS = {
     "week": ("Last 7 Days", 7),
     "month": ("Last 30 Days", 30),
@@ -9,9 +11,6 @@ PERIODS = {
 }
 TOP = 10
 MEDALS = {1: "🥇", 2: "🥈", 3: "🥉"}
-
-def plural(count, noun):
-    return f"{count:,} {noun}{'' if count == 1 else 's'}"
 
 def period_start(period, today):
     """The first day a leaderboard covers, or None if it covers everything."""
