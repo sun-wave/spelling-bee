@@ -6,6 +6,20 @@ import discord
 MAX_DESCRIPTION = 4096
 MAX_FIELD_VALUE = 1024
 
+# The New York Times' ranks, by the share of the puzzle's points they need.
+RANKS = [
+    (0, "Beginner"),
+    (0.02, "Good Start"),
+    (0.05, "Moving Up"),
+    (0.08, "Good"),
+    (0.15, "Solid"),
+    (0.25, "Nice"),
+    (0.40, "Great"),
+    (0.50, "Amazing"),
+    (0.70, "Genius"),
+    (1, "Queen Bee"),
+]
+
 def join_within(parts, separator, limit):
     """Join parts, replacing whatever doesn't fit in limit with a count."""
     text = separator.join(parts)
@@ -16,16 +30,16 @@ def join_within(parts, separator, limit):
     return text
 
 class Game:
-    def __init__(self, center, outer, words, pangrams, reactions_enabled=False):
+    def __init__(self, center, outer, words, pangrams, reactions_enabled=False, puzzle_date=None, daily=False):
         self.center = center.upper()
         self.outer = [c.upper() for c in outer]
         self.all_words = [w.upper() for w in words]
         self.pangrams = [p.upper() for p in pangrams]
         self.found_words = {} # word -> user_mention (e.g. <@id>)
-        self.scores = {} # user_mention -> count
         self.all_letters = sorted([self.center] + self.outer)
-        self.found_pangrams = {} # pangram -> user_mention
         self.reactions_enabled = reactions_enabled
+        self.puzzle_date = puzzle_date # YYYY-MM-DD; None in games saved before scores were kept
+        self.daily = daily # Posted automatically
 
     def is_valid_word(self, word):
         word = word.upper()
@@ -35,41 +49,79 @@ class Game:
         word = word.upper()
         if word not in self.found_words:
             self.found_words[word] = user_mention
-            self.scores[user_mention] = self.scores.get(user_mention, 0) + 1
-            if word in self.pangrams:
-                self.found_pangrams[word] = user_mention
             return True
         return False
 
     def is_complete(self):
         return len(self.found_words) == len(self.all_words)
 
-    def get_game_start_embed(self, sb_number, date_str):
+    def word_points(self, word):
+        """A four-letter word is worth 1, longer ones their length, and pangrams 7 extra."""
+        points = 1 if len(word) == 4 else len(word)
+        return points + 7 if word in self.pangrams else points
+
+    def points(self):
+        return sum(map(self.word_points, self.found_words))
+
+    def total_points(self):
+        return sum(map(self.word_points, self.all_words))
+
+    def rank_thresholds(self):
+        total = self.total_points()
+        return [(round(share * total), name) for share, name in RANKS]
+
+    def rank(self):
+        if self.is_complete():
+            return "Queen Bee"
+        points = self.points()
+        # Rounding gives neighboring ranks of a tiny puzzle the same threshold, so the last match wins
+        return [name for needed, name in self.rank_thresholds()[:-1] if points >= needed][-1]
+
+    def get_progress(self):
+        return f"**{self.rank()}** with {self.points()} of {self.total_points()} points"
+
+    def get_game_start_embed(self, sb_number):
         embed = discord.Embed(
             title=f"Spelling Bee #{sb_number}",
-            description=f"Date: {date_str}",
+            description=f"Date: {self.puzzle_date}",
             color=0xF7DA21
         )
         embed.add_field(name="Center Letter", value=f"**{self.center}**", inline=True)
         embed.add_field(name="Outer Letters", value=" ".join(self.outer), inline=True)
         embed.add_field(name="Words to find", value=str(len(self.all_words)), inline=True)
+        genius = dict((name, needed) for needed, name in self.rank_thresholds())["Genius"]
+        embed.add_field(name="Points for Genius", value=f"{genius} of {self.total_points()}", inline=True)
         embed.set_footer(text="Type words in the channel to guess!")
         return embed
 
-    def get_stats_embed(self, title="Game Ended"):
+    def get_stats_embed(self, title="Game Ended", reveal=False):
+        """The score so far. With reveal, also the words nobody found, as a spoiler."""
         embed = discord.Embed(title=title, color=0xF7DA21)
-        if not self.scores:
-            embed.description = "No words found yet!"
-            return embed
+        missed = sorted(word for word in self.all_words if word not in self.found_words)
 
-        sorted_scores = sorted(self.scores.items(), key=lambda x: x[1], reverse=True)
+        words_by_player = {}
+        for word, user_mention in self.found_words.items():
+            words_by_player.setdefault(user_mention, []).append(word)
+        players = sorted(
+            ((sum(map(self.word_points, words)), user_mention, words) for user_mention, words in words_by_player.items()),
+            key=lambda player: player[0], reverse=True
+        )
         leaderboard = []
-        for i, (user_mention, count) in enumerate(sorted_scores, 1):
-            user_pangrams = [p for p, finder in self.found_pangrams.items() if finder == user_mention]
-            pangram_str = f" ({len(user_pangrams)} pangram{'s' if len(user_pangrams) != 1 else ''})" if user_pangrams else ""
-            leaderboard.append(f"{i}. {user_mention}: {count} word{'s' if count != 1 else ''}{pangram_str}")
+        for i, (points, user_mention, words) in enumerate(players, 1):
+            pangrams = sum(word in self.pangrams for word in words)
+            pangram_str = f" ({pangrams} pangram{'s' if pangrams != 1 else ''})" if pangrams else ""
+            leaderboard.append(
+                f"{i}. {user_mention}: {points} point{'s' if points != 1 else ''}, "
+                f"{len(words)} word{'s' if len(words) != 1 else ''}{pangram_str}"
+            )
 
-        embed.add_field(name="Leaderboard", value=join_within(leaderboard, "\n", MAX_FIELD_VALUE), inline=False)
+        if leaderboard:
+            embed.description = self.get_progress()
+            embed.add_field(name="Leaderboard", value=join_within(leaderboard, "\n", MAX_FIELD_VALUE), inline=False)
+        else:
+            embed.description = "No words found yet!" if not reveal else "No words were found."
+        if reveal and missed:
+            embed.add_field(name="Missed words", value=f"||{join_within(missed, ', ', MAX_FIELD_VALUE - 4)}||", inline=False)
         embed.set_footer(text=f"Total found: {len(self.found_words)}/{len(self.all_words)}")
         return embed
 
@@ -130,9 +182,9 @@ class Game:
             data_dict["outer"],
             data_dict["all_words"], # all_words is what was originally passed as 'words'
             data_dict["pangrams"],
-            data_dict.get("reactions_enabled", False)
+            data_dict.get("reactions_enabled", False),
+            data_dict.get("puzzle_date"),
+            data_dict.get("daily", False)
         )
         game.found_words = data_dict.get("found_words", {})
-        game.scores = data_dict.get("scores", {})
-        game.found_pangrams = data_dict.get("found_pangrams", {})
         return game
