@@ -1,6 +1,12 @@
 from collections import Counter
+from datetime import date
 
 import discord
+
+from board import FABRICS, SHARED_FABRIC
+
+# The red of the board's middle patch
+RED = 0xD63A2B
 
 # Discord rejects messages whose embeds go over these limits.
 MAX_DESCRIPTION = 4096
@@ -28,6 +34,11 @@ def join_within(parts, separator, limit):
         kept -= 1
         text = separator.join(parts[:kept] + [f"…and {len(parts) - kept} more"])
     return text
+
+def day_name(puzzle_date):
+    """2026-12-29 as Tuesday, December 29, 2026."""
+    day = date.fromisoformat(puzzle_date)
+    return f"{day:%A, %B} {day.day}, {day.year}"
 
 def plural(count, noun):
     return f"{count:,} {noun}{'' if count == 1 else 's'}"
@@ -77,26 +88,46 @@ class Game:
         # Rounding gives neighboring ranks of a tiny puzzle the same threshold, so the last match wins
         return [name for needed, name in self.rank_thresholds() if points >= needed][-1]
 
+    def next_rank(self):
+        """The points still needed for the next rank and its name, or None at the top."""
+        points = self.points()
+        return next(((needed - points, name) for needed, name in self.rank_thresholds() if needed > points), None)
+
     def get_progress(self):
         return f"**{self.rank()}** with {self.points()} of {self.total_points()} points"
 
+    def fabrics(self):
+        """Each player's cloth in the quilt, by mention, given out in the order they joined in."""
+        players = list(dict.fromkeys(self.found_words.values()))
+        squares = [*FABRICS, *[SHARED_FABRIC] * len(players)]
+        return dict(zip(players, squares))
+
+    def quilt(self):
+        """The patches of the game's quilt, for draw_quilt."""
+        fabrics = self.fabrics()
+        return [(fabrics[user_mention], word in self.pangrams) for word, user_mention in self.found_words.items()]
+
+    def letters(self):
+        return f"**{self.center}** with {' '.join(self.outer)}"
+
     def get_game_start_embed(self, sb_number):
+        genius = next(needed for needed, name in self.rank_thresholds() if name == "Genius")
         embed = discord.Embed(
             title=f"Spelling Bee #{sb_number}",
-            description=f"Date: {self.puzzle_date}",
-            color=0xF7DA21
+            description=(
+                f"{day_name(self.puzzle_date)}\n\n"
+                f"Every word uses **{self.center}**, plus any of **{' '.join(self.outer)}**. "
+                "Four letters or more, and letters can repeat.\n\n"
+                f"{plural(len(self.all_words), 'word')} to find. Genius takes {genius} of {self.total_points()} points."
+            ),
+            color=RED
         )
-        embed.add_field(name="Center Letter", value=f"**{self.center}**", inline=True)
-        embed.add_field(name="Outer Letters", value=" ".join(self.outer), inline=True)
-        embed.add_field(name="Words to find", value=str(len(self.all_words)), inline=True)
-        genius = next(needed for needed, name in self.rank_thresholds() if name == "Genius")
-        embed.add_field(name="Points for Genius", value=f"{genius} of {self.total_points()}", inline=True)
-        embed.set_footer(text="Type words in the channel to guess!")
+        embed.set_footer(text="Type a word in this channel to guess it.")
         return embed
 
-    def get_stats_embed(self, title="Game Ended", reveal=False):
+    def get_stats_embed(self, title="Final scores", reveal=False):
         """The score so far. With reveal, also the words nobody found, as a spoiler."""
-        embed = discord.Embed(title=title, color=0xF7DA21)
+        embed = discord.Embed(title=title, color=RED)
         missed = sorted(word for word in self.all_words if word not in self.found_words)
 
         words_by_player = {}
@@ -106,68 +137,62 @@ class Game:
             ((sum(map(self.word_points, words)), user_mention, words) for user_mention, words in words_by_player.items()),
             key=lambda player: player[0], reverse=True
         )
-        leaderboard = []
-        for i, (points, user_mention, words) in enumerate(players, 1):
+        fabrics = self.fabrics()
+        lines = []
+        for points, user_mention, words in players:
             pangrams = sum(word in self.pangrams for word in words)
-            pangram_str = f" ({plural(pangrams, 'pangram')})" if pangrams else ""
-            leaderboard.append(f"{i}. {user_mention}: {plural(points, 'point')}, {plural(len(words), 'word')}{pangram_str}")
+            pangram_str = f", {plural(pangrams, 'pangram')}" if pangrams else ""
+            lines.append(f"{fabrics[user_mention]} {user_mention} **{plural(points, 'point')}**, {plural(len(words), 'word')}{pangram_str}")
 
-        if leaderboard:
-            embed.description = self.get_progress()
-            embed.add_field(name="Leaderboard", value=join_within(leaderboard, "\n", MAX_FIELD_VALUE), inline=False)
+        if lines:
+            progress = f"{self.get_progress()}."
+            if not reveal and self.next_rank():
+                needed, name = self.next_rank()
+                progress += f" {needed} more for {name}."
+            embed.description = f"{progress}\n\n" + join_within(lines, "\n", MAX_FIELD_VALUE)
         else:
-            embed.description = "No words found yet!" if not reveal else "No words were found."
+            embed.description = "Nobody found a word." if reveal else "No words found yet."
         if reveal and missed:
-            embed.add_field(name="Missed words", value=f"||{join_within(missed, ', ', MAX_FIELD_VALUE - 4)}||", inline=False)
-        embed.set_footer(text=f"Total found: {len(self.found_words)}/{len(self.all_words)}")
+            embed.add_field(name="Words nobody found", value=f"||{join_within(missed, ', ', MAX_FIELD_VALUE - 4)}||", inline=False)
+        embed.set_footer(text=f"{len(self.found_words)} of {plural(len(self.all_words), 'word')} found")
         return embed
 
     def get_hints_embed(self):
+        """A table of the words left, by their first two letters and their length."""
         remaining = [w for w in self.all_words if w not in self.found_words]
-        if not remaining:
-            return discord.Embed(title="Hints", description="All words found! Queen Bee! 🐝", color=0xF7DA21)
+        lengths = sorted({len(word) for word in remaining})
+        counts = Counter((word[:2], len(word)) for word in remaining)
 
-        embed = discord.Embed(title="Spelling Bee Hints", color=0xF7DA21)
-        embed.add_field(name="Center Letter", value=f"**{self.center}**", inline=True)
-        embed.add_field(name="Outer Letters", value=" ".join(self.outer), inline=True)
-        embed.description = f"Total words left: **{len(remaining)}**"
+        def row(label, values):
+            return f"{label:<3}" + "".join(f"{value or '·':>3}" for value in values)
 
-        hints_by_length = {}
-        for word in remaining:
-            length = len(word)
-            hints_by_length.setdefault(length, []).append(word)
-
-        for length in sorted(hints_by_length.keys()):
-            words_of_length = hints_by_length[length]
-            two_letter_counts = Counter([w[:2] for w in words_of_length])
-            sorted_combos = sorted(two_letter_counts.items())
-
-            combo_str = join_within([f"{k}-{v}" for k, v in sorted_combos], "  ", MAX_FIELD_VALUE)
-            embed.add_field(
-                name=f"{length} Letter Words ({len(words_of_length)} left)",
-                value=combo_str,
-                inline=False
-            )
-
-        return embed
+        table = [row("", lengths)]
+        table += [row(prefix, [counts[prefix, length] for length in lengths]) for prefix in sorted({word[:2] for word in remaining})]
+        table.append(row("All", [sum(len(word) == length for word in remaining) for length in lengths]))
+        return discord.Embed(
+            title="Hints",
+            description=(
+                f"{plural(len(remaining), 'word')} left, from {self.letters()}.\n"
+                "Down the side: how a word starts. Across the top: how long it is.\n"
+                "```\n" + join_within(table, "\n", MAX_DESCRIPTION - 300) + "\n```"
+            ),
+            color=RED
+        )
 
     def get_found_words_embed(self):
+        embed = discord.Embed(title="Words found so far", description="No words found yet.", color=RED)
         if not self.found_words:
-            return discord.Embed(title="Found Words", description="No words found yet.", color=0xF7DA21)
+            return embed
 
         found_by_two_letters = {}
         for word in sorted(self.found_words):
             found_by_two_letters.setdefault(word[:2], []).append(word)
 
         # One line per prefix, not one field: Discord allows only 25 fields.
-        lines = [f"Total words found: **{len(self.found_words)}**", ""]
-        lines += [f"**{prefix}**: {', '.join(words)}" for prefix, words in found_by_two_letters.items()]
-
-        return discord.Embed(
-            title="Words Found So Far",
-            description=join_within(lines, "\n", MAX_DESCRIPTION),
-            color=0xF7DA21
-        )
+        lines = [f"**{prefix}** {', '.join(words)}" for prefix, words in found_by_two_letters.items()]
+        embed.description = join_within(lines, "\n", MAX_DESCRIPTION)
+        embed.set_footer(text=f"{len(self.found_words)} of {plural(len(self.all_words), 'word')} found")
+        return embed
 
     def to_dict(self):
         return dict(self.__dict__)

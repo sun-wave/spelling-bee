@@ -100,10 +100,12 @@ async def start(date_str=None):
 async def test_full_game(fetch):
     await start()
     first = await guess("edge")
-    assert "reached" in first.channel.send.await_args.args[0]
+    assert "New rank" in first.channel.send.await_args.args[0]
 
     last = await guess("badgefc")
-    assert "QUEEN BEE" in last.channel.send.await_args.kwargs["content"]
+    sent = last.channel.send.await_args.kwargs
+    assert "Queen Bee" in sent["embeds"][0].title
+    assert [file.filename for file in sent["files"]] == ["queen_bee.jpg", "quilt.jpg"]
     assert main.active_games == {}
     assert await database.load_all_active_sessions() == []
 
@@ -135,14 +137,14 @@ async def test_simultaneous_starts_create_one_game(fetch):
     fetch.side_effect = slow
     first, second = await asyncio.gather(start(), start())
     assert fetch.await_count == 1
-    assert "already active" in second.send.await_args.args[0]
+    assert "already a game" in second.send.await_args.args[0]
 
 
 async def test_falls_back_to_yesterday_only_without_a_date(fetch):
     fetch.return_value = None
     ctx = await start("2026-03-29")
     assert fetch.await_count == 1
-    assert "2026-03-29" in ctx.send.await_args.args[0]
+    assert "March 29, 2026" in ctx.send.await_args.args[0]
 
     fetch.reset_mock()
     fetch.side_effect = [None, PUZZLE]
@@ -154,8 +156,8 @@ async def test_falls_back_to_yesterday_only_without_a_date(fetch):
 
 
 @pytest.mark.parametrize("date_str, reply", [
-    ("nonsense", "Invalid date"),
-    ("9" * 30, "Invalid date"),
+    ("nonsense", "couldn't read that date"),
+    ("9" * 30, "couldn't read that date"),
     ("2999-01-01", "isn't out yet"),
 ])
 async def test_bad_dates(fetch, date_str, reply):
@@ -209,7 +211,7 @@ async def test_start_shows_the_board_only_when_files_are_allowed(fetch):
     ctx = await start("2026-03-29")
     sent = ctx.send.await_args.kwargs
     assert sent["embeds"][0].image.url == "attachment://puzzle.jpg"
-    assert Image.open(BytesIO(sent["files"][0].fp.read())).size == (800, 800)
+    assert Image.open(BytesIO(sent["files"][0].fp.read())).size == (1000, 750)
 
     main.active_games.clear()
     ctx = make_ctx(attach_files=False)
@@ -236,7 +238,7 @@ async def test_words_are_credited_once_per_server(fetch, clock):
     # Ending the game reveals FACE, so a replay earns nothing
     ctx = make_ctx()
     await main.sbend.callback(ctx)
-    assert "||FACE||" in ctx.send.await_args.kwargs["embed"].fields[-1].value
+    assert "||FACE||" in ctx.send.await_args.kwargs["embeds"][0].fields[-1].value
     ctx = await start()
     assert "won't count" in ctx.send.await_args.kwargs["content"]
     for word in ("edge", "face"):
@@ -249,7 +251,7 @@ async def test_ending_a_game_does_not_spoil_it_for_another_channel(fetch, clock)
     other = make_ctx(channel_id=50)
     await main.sb.callback(other, date_str=None)
     await main.sbend.callback(other)
-    assert "Missed" not in str(other.send.await_args.kwargs["embed"].to_dict())
+    assert "BADGEFC" not in str(other.send.await_args.kwargs["embeds"][0].to_dict())
     await guess("edge")
     assert await totals() == {9: 1}
 
@@ -261,7 +263,7 @@ async def test_games_saved_by_the_previous_version_still_work():
     await database.save_game_session("old", CHANNEL, GUILD, old)
     await main.restore_games()
     last = await guess("badgefc")
-    assert "QUEEN BEE" in last.channel.send.await_args.kwargs["content"]
+    assert "Queen Bee" in last.channel.send.await_args.kwargs["embeds"][0].title
     assert await totals() == {}
 
 
@@ -279,8 +281,8 @@ async def test_daily_replaces_yesterdays_game_once(fetch, clock, daily_channel):
     await asyncio.gather(main.post_dailies(), main.post_dailies())
     assert daily_channel.send.await_count == 2
     results, puzzle = daily_channel.send.await_args.kwargs["embeds"]
-    assert TUESDAY in results.title and "||BADGEFC||" in results.fields[-1].value
-    assert WEDNESDAY in puzzle.description
+    assert "December 29" in results.title and "||BADGEFC||" in results.fields[-1].value
+    assert "December 30" in puzzle.description
     game = main.active_games[CHANNEL]["game"]
     assert game.puzzle_date == WEDNESDAY and game.daily and not game.found_words
     assert await database.is_revealed(GUILD, TUESDAY)
@@ -342,7 +344,7 @@ async def test_mondays_daily_includes_last_weeks_leaderboard(fetch, clock, daily
     await main.post_dailies()
     sent = daily_channel.send.await_args.kwargs
     assert "<@9>" in sent["embeds"][1].description
-    assert [file.filename for file in sent["files"]] == ["trophy.png", "puzzle.jpg"]
+    assert [file.filename for file in sent["files"]] == ["quilt.jpg", "ribbon.png", "puzzle.jpg"]
 
 
 async def test_dailies_can_be_turned_off(fetch, clock, daily_channel):
@@ -367,10 +369,29 @@ async def test_leaderboard_and_stats_commands(fetch, clock):
     clock(WEDNESDAY)
     ctx = make_ctx()
     await main.sblb.callback(ctx, "week")
-    assert "🥇 <@9>: **1 point**, 1 word" in ctx.send.await_args.kwargs["embeds"][0].description
+    assert "🥇 <@9> **1 point**, 1 word" in ctx.send.await_args.kwargs["embeds"][0].description
     await main.sbstats.callback(ctx, None)
-    fields = {field.name: field.value for field in ctx.send.await_args.kwargs["embed"].fields}
-    assert fields["Current streak"] == "1 day" and fields["Longest word"] == "EDGE" and fields["Server place"] == "🥇 1 of 1"
+    text = ctx.send.await_args.kwargs["embed"].description
+    assert "Streak: 1 day (best 1)" in text and "Longest word: EDGE" in text and "number 1 of 1 player here" in text
+
+
+async def test_scores_show_the_quilt_once_a_word_is_found(fetch):
+    await start()
+    ctx = make_ctx()
+    await main.sbscore.callback(ctx)
+    assert ctx.send.await_args.kwargs["files"] == []
+    await guess("edge")
+    await main.sbscore.callback(ctx)
+    sent = ctx.send.await_args.kwargs
+    assert sent["embeds"][0].image.url == "attachment://quilt.jpg"
+    assert sent["files"][0].description == "A quilt with 1 of its 2 patches sewn on, colored by who found each word."
+
+
+async def test_commands_say_when_there_is_no_game():
+    for command in (main.sbscore, main.sbhint, main.ans, main.sbend, main.sbreact):
+        ctx = make_ctx()
+        await command.callback(ctx)
+        ctx.send.assert_awaited_once_with(main.NO_GAME)
 
 
 async def test_old_puzzles_earn_points_but_not_streaks(fetch, clock):

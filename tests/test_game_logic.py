@@ -1,6 +1,7 @@
 import json
 from itertools import product
 
+from board import SHARED_FABRIC
 from game_logic import Game
 
 
@@ -25,7 +26,7 @@ def test_embeds_fit_discord_limits_for_a_huge_game():
     assert_within_discord_limits(game.get_found_words_embed())
     assert_within_discord_limits(game.get_stats_embed())
     assert_within_discord_limits(big_game().get_stats_embed(reveal=True))
-    assert "more" in game.get_stats_embed().fields[0].value
+    assert "…and" in game.get_stats_embed().description
 
 
 def test_every_found_word_is_listed():
@@ -44,7 +45,7 @@ def test_scores_and_completion():
     assert not game.is_complete()
     game.add_found_word("BADGEFC", "<@2>")
     assert game.is_complete()
-    assert "1. <@2>: 14 points, 1 word (1 pangram)" in game.get_stats_embed().fields[0].value
+    assert "🟦 <@2> **14 points**, 1 word, 1 pangram\n🟥 <@1> **1 point**, 1 word" in game.get_stats_embed().description
 
 
 def test_round_trips_through_json():
@@ -65,3 +66,30 @@ def test_points_and_ranks():
         ranks.setdefault(game.rank(), game.points())
     assert ranks == {"Beginner": 1, "Good Start": 2, "Moving Up": 5, "Good": 8, "Solid": 15, "Nice": 25,
                      "Great": 40, "Amazing": 50, "Genius": 70, "Queen Bee": 100}
+
+
+def test_hints_count_words_by_start_and_length():
+    game = Game("E", list("ABCDFG"), ["EDGE", "EDGED", "BADGE", "BADGEFC"], ["BADGEFC"])
+    game.add_found_word("EDGED", "<@1>")
+    table = game.get_hints_embed().description.split("```")[1].strip("\n").splitlines()
+    assert [line.split() for line in table] == [
+        ["4", "5", "7"], ["BA", "·", "1", "1"], ["ED", "1", "·", "·"], ["All", "1", "1", "1"],
+    ]
+
+
+def test_players_keep_their_cloth_and_share_one_when_they_run_out():
+    game = big_game()
+    for i, word in enumerate(game.all_words[:12]):
+        game.add_found_word(word, f"<@{i % 10}>")
+    squares = [square for square, _ in game.quilt()]
+    assert len(set(squares[:8])) == 8
+    assert squares[8:10] == [SHARED_FABRIC] * 2
+    assert squares[10:] == squares[:2]
+
+
+def test_next_rank():
+    game = Game("E", list("ABCDFG"), ["EDGE", "BADGEFC"], ["BADGEFC"])
+    game.add_found_word("BADGEFC", "<@1>")
+    assert game.next_rank() == (1, "Queen Bee")
+    game.add_found_word("EDGE", "<@1>")
+    assert game.next_rank() is None

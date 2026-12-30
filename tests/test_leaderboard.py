@@ -32,6 +32,6 @@ def test_viewer_outside_the_top_is_listed():
     rows = [row(i) for i in range(1, 31)]
     text = leaderboard_embed(rows, {1: ["2026-12-29", "2026-12-30"]}, "all", TODAY, viewer_id=20).description
     lines = text.splitlines()
-    assert lines[0] == "🥇 <@1>: **1,000 points**, 2 words, 1 pangram 🔥2"
-    assert lines[10:] == ["…", "20. <@20>: **1,000 points**, 2 words, 1 pangram"]
+    assert lines[0] == "🥇 <@1> **1,000 points**, 2 words, 1 pangram, 2-day streak"
+    assert lines[10:] == ["…", "20. <@20> **1,000 points**, 2 words, 1 pangram"]
     assert "…" not in leaderboard_embed(rows, {}, "all", TODAY, viewer_id=11).description
