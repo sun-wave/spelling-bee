@@ -27,8 +27,11 @@ def parse_puzzle(html):
     words = {}
     pangrams = {}
 
-    # The words are in <div class="flex-list-item">, with pangrams wrapped in <strong>.
-    for item in soup.find_all("div", class_="flex-list-item"):
+    # One <li> per word, with pangrams wrapped in <strong>. Pages from mid-2024 on also
+    # wrap each word in a <div> with a definition link; older ones are plain text.
+    # The oldest have no id on the list, but it is the first of its class.
+    answers = soup.find(id="main-answer-list") or soup.find(class_="answer-list")
+    for item in answers.find_all("li") if answers else []:
         strong_tag = item.find("strong")
         text = (strong_tag or item).get_text(strip=True)
         # Drop anything after the word itself, such as the definition link.
@@ -49,12 +52,13 @@ def parse_puzzle(html):
     if len(letters) != 7:
         raise ValueError(f"expected 7 letters, found {len(letters)}")
 
-    # The center letter is the only one present in every word.
-    candidates = [letter for letter in sorted(letters) if all(letter in word for word in words)]
-    if len(candidates) != 1:
-        raise ValueError(f"could not identify the center letter (candidates: {candidates})")
+    # The center letter is in every word. If the puzzle has only one vowel, that vowel is
+    # too (as is U in a Q puzzle), so prefer a consonant.
+    candidates = [letter for letter in letters if all(letter in word for word in words)]
+    if not candidates:
+        raise ValueError("could not identify the center letter")
 
-    center = candidates[0]
+    center = min(candidates, key=lambda letter: (letter in "AEIOU", letter))
     return {
         "center": center,
         "outer": sorted(letters - {center}),
