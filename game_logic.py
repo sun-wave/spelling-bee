@@ -1,5 +1,19 @@
 from collections import Counter
+
 import discord
+
+# Discord rejects messages whose embeds go over these limits.
+MAX_DESCRIPTION = 4096
+MAX_FIELD_VALUE = 1024
+
+def join_within(parts, separator, limit):
+    """Join parts, replacing whatever doesn't fit in limit with a count."""
+    text = separator.join(parts)
+    kept = len(parts)
+    while len(text) > limit:
+        kept -= 1
+        text = separator.join(parts[:kept] + [f"…and {len(parts) - kept} more"])
+    return text
 
 class Game:
     def __init__(self, center, outer, words, pangrams, reactions_enabled=False):
@@ -53,9 +67,9 @@ class Game:
         for i, (user_mention, count) in enumerate(sorted_scores, 1):
             user_pangrams = [p for p, finder in self.found_pangrams.items() if finder == user_mention]
             pangram_str = f" ({len(user_pangrams)} pangram{'s' if len(user_pangrams) != 1 else ''})" if user_pangrams else ""
-            leaderboard.append(f"{i}. {user_mention}: {count} words{pangram_str}")
+            leaderboard.append(f"{i}. {user_mention}: {count} word{'s' if count != 1 else ''}{pangram_str}")
 
-        embed.add_field(name="Leaderboard", value="\n".join(leaderboard), inline=False)
+        embed.add_field(name="Leaderboard", value=join_within(leaderboard, "\n", MAX_FIELD_VALUE), inline=False)
         embed.set_footer(text=f"Total found: {len(self.found_words)}/{len(self.all_words)}")
         return embed
 
@@ -78,36 +92,36 @@ class Game:
             words_of_length = hints_by_length[length]
             two_letter_counts = Counter([w[:2] for w in words_of_length])
             sorted_combos = sorted(two_letter_counts.items())
-            
-            combo_str = "  ".join([f"{k}-{v}" for k, v in sorted_combos])
+
+            combo_str = join_within([f"{k}-{v}" for k, v in sorted_combos], "  ", MAX_FIELD_VALUE)
             embed.add_field(
-                name=f"{length} Letter Words ({len(words_of_length)} left)", 
-                value=combo_str + "\n\n", 
+                name=f"{length} Letter Words ({len(words_of_length)} left)",
+                value=combo_str,
                 inline=False
             )
-            
+
         return embed
 
     def get_found_words_embed(self):
         if not self.found_words:
             return discord.Embed(title="Found Words", description="No words found yet.", color=0xF7DA21)
 
-        embed = discord.Embed(
-            title="Words Found So Far", 
-            description=f"Total words found: **{len(self.found_words)}**", 
+        found_by_two_letters = {}
+        for word in sorted(self.found_words):
+            found_by_two_letters.setdefault(word[:2], []).append(word)
+
+        # One line per prefix, not one field: Discord allows only 25 fields.
+        lines = [f"Total words found: **{len(self.found_words)}**", ""]
+        lines += [f"**{prefix}**: {', '.join(words)}" for prefix, words in found_by_two_letters.items()]
+
+        return discord.Embed(
+            title="Words Found So Far",
+            description=join_within(lines, "\n", MAX_DESCRIPTION),
             color=0xF7DA21
         )
 
-        found_by_two_letters = {}
-        for word in sorted(self.found_words.keys()):
-            prefix = word[:2]
-            found_by_two_letters.setdefault(prefix, []).append(word)
-
-        for prefix in sorted(found_by_two_letters.keys()):
-            words = ", ".join(found_by_two_letters[prefix])
-            embed.add_field(name=prefix, value=words + "\n\n", inline=False)
-
-        return embed
+    def to_dict(self):
+        return dict(self.__dict__)
 
     @classmethod
     def from_dict(cls, data_dict):

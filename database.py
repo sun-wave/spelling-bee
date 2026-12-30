@@ -1,8 +1,10 @@
-import aiosqlite
 import json
+import os
 from datetime import datetime
 
-DB_NAME = "spelling_bee.db"
+import aiosqlite
+
+DB_NAME = os.getenv("DATABASE_PATH", "spelling_bee.db")
 
 async def init_db():
     async with aiosqlite.connect(DB_NAME) as db:
@@ -31,14 +33,10 @@ async def set_channel_config(server_id, channel_id):
         )
         await db.commit()
 
-async def get_channel_config(server_id):
+async def load_channel_configs():
     async with aiosqlite.connect(DB_NAME) as db:
-        async with db.execute(
-            "SELECT channel_id FROM server_configs WHERE server_id = ?",
-            (server_id,)
-        ) as cursor:
-            row = await cursor.fetchone()
-            return row[0] if row else None
+        async with db.execute("SELECT server_id, channel_id FROM server_configs") as cursor:
+            return dict(await cursor.fetchall())
 
 async def save_game_session(session_id, channel_id, server_id, game_data):
     async with aiosqlite.connect(DB_NAME) as db:
@@ -54,16 +52,6 @@ async def save_game_session(session_id, channel_id, server_id, game_data):
             timestamp
         ))
         await db.commit()
-
-async def load_game_session(channel_id, server_id):
-    async with aiosqlite.connect(DB_NAME) as db:
-        async with db.execute("""
-            SELECT game_data FROM game_sessions 
-            WHERE channel_id = ? AND server_id = ?
-            ORDER BY timestamp DESC LIMIT 1
-        """, (channel_id, server_id)) as cursor:
-            row = await cursor.fetchone()
-            return json.loads(row[0]) if row else None
 
 async def clear_game_sessions(channel_id, server_id):
     async with aiosqlite.connect(DB_NAME) as db:
