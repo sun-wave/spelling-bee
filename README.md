@@ -1,15 +1,18 @@
 # Spelling Bee Discord Bot
 
+A quilting bee for your server: everyone plays the New York Times Spelling Bee together, and each word found sews another patch onto the game's quilt.
+
 ## Features
 
 *   **Start Game (`;sb <date>`):** Start a new Spelling Bee game. If no date is provided, it defaults to today's puzzle (New York time), or yesterday's if today's isn't out yet. You can specify a date in `YYYY-MM-DD` format (e.g., `;sb 2026-03-29`).
 *   **Daily Puzzle (`;sbdaily on`):** Posts each day's puzzle on its own, soon after 3 AM New York time, together with the previous game's results and the words nobody found. On Mondays it adds the last week's leaderboard.
 *   **Guessing:** Once a game is active, any single word message sent in the channel (not starting with the command prefix) will be treated as a guess.
 *   **Points and Ranks (`;sbscore`):** Words score as in the New York Times: 1 point for four letters, the word's length for longer ones, and 7 extra for a pangram. The bot announces pangrams and each new rank, from Beginner to Genius and Queen Bee.
+*   **The Quilt:** `;sbscore` and the final results show the game as a quilt, with one patch for each of the puzzle's words. Patches are in their finder's cloth, matched to the colored square beside each name, and pangrams get a bee. Words still to find are chalk outlines. After eight players, newcomers share a white cloth.
 *   **Leaderboard (`;sblb`):** Ranks the server's players over the last 7 days, 30 days or all time.
 *   **Player Stats (`;sbstats`):** Points, words, pangrams, longest word, and current and best streaks.
 *   **End Game (`;sbend`):** Ends the current Spelling Bee game in the channel and displays the final scores and the missed words. Ending a daily puzzle takes the Manage Messages permission.
-*   **Hints (`;sbhint`):** Provides hints for the active game, including a letter/length grid and two-letter combinations of remaining words.
+*   **Hints (`;sbhint`):** Provides hints for the active game, a table counting the remaining words by their first two letters and their length.
 *   **Found Words (`;ans`):** Displays all words that have been found so far in the current game.
 *   **Toggle Reactions (`;sbreact`):** Toggles reactions (✅ for correct, 🔁 for already found) for the current Spelling Bee game.
 
@@ -74,6 +77,6 @@ pytest
 
 Puzzles come from [nytbee.com](https://nytbee.com). If its page layout changes, `parse_puzzle` in `scraper.py` is the place to fix.
 
-The pictures in `assets/` are rendered with Blender by `art/render.py`, which explains how to run it.
+The pictures in `assets/` are rendered with Blender by `art/render.py`, which explains how to run it. `board.py` puts the puzzle's letters and the game's patches on them. To see new avatar art on Discord, upload `assets/avatar.png` in the developer portal.
 
 Happy puzzling!
